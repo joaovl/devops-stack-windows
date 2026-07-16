@@ -1,0 +1,29 @@
+# Prometheus scrape configuration for the DevOps stack.
+# Telegraf delivers per-container metrics for EVERY container on this Docker
+# host - including all ReportPortal containers - so a single Telegraf instance
+# is the "monitoring inside each container" collector.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Per-container CPU / memory / network / disk metrics for ALL containers
+  - job_name: docker-containers
+    static_configs:
+      - targets: ["telegraf:9273"]
+
+  # Docker host (WSL2 VM) level metrics
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  # Jenkins internal metrics (build queue, executors, job results...)
+  # exposed by the "prometheus" Jenkins plugin at /prometheus
+  - job_name: jenkins
+    metrics_path: /prometheus
+    static_configs:
+      - targets: ["jenkins:8080"]

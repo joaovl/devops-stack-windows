@@ -1,0 +1,5 @@
+# Offline image archive - multi-GB tars, regenerate with scripts/01-download-and-save-images.ps1
+images/*.tar
+
+# Script run transcripts - contain machine-local paths
+logs/

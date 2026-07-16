@@ -1,0 +1,43 @@
+# =============================================================================
+# Local override for the official ReportPortal docker-compose.yml
+# (which is downloaded once and stored next to this file).
+#
+# What it changes:
+#  1. Gateway ports: the official file binds 8080/8081/443. Port 8080 belongs
+#     to Jenkins on this machine, so ReportPortal is remapped:
+#        UI/API           -> http://localhost:9080
+#        Traefik dashboard-> http://localhost:9081
+#     (443 is dropped - no TLS needed locally.)
+#  2. Removes the "profiles:" attribute from every service (!reset) so that a
+#     plain `docker compose up -d` starts the FULL stack including the
+#     OpenSearch/analyzer services, with no --profile flags required.
+#
+# Usage (always pass both files):
+#   docker compose -p reportportal -f docker-compose.yml -f docker-compose.override.yml up -d
+# =============================================================================
+services:
+  gateway:
+    ports: !override
+      - "9080:8080"   # ReportPortal UI/API
+      - "9081:8081"   # Traefik dashboard
+    profiles: !reset []
+  postgres:
+    profiles: !reset []
+  rabbitmq:
+    profiles: !reset []
+  opensearch:
+    profiles: !reset []
+  migrations:
+    profiles: !reset []
+  index:
+    profiles: !reset []
+  ui:
+    profiles: !reset []
+  api:
+    profiles: !reset []
+  uat:
+    profiles: !reset []
+  jobs:
+    profiles: !reset []
+  analyzer:
+    profiles: !reset []

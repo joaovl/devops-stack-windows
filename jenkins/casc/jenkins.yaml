@@ -1,0 +1,79 @@
+# =============================================================================
+# Jenkins Configuration as Code (JCasC)
+# - Creates local user Build/buildpass (values injected from container env)
+# - Disables anonymous access and signup
+# - Exposes Prometheus metrics at /prometheus (scraped by the monitoring stack)
+# - Creates the "infrastructure-smoke-test" pipeline that verifies every
+#   service in the stack is reachable, scheduled every 15 minutes.
+# =============================================================================
+jenkins:
+  systemMessage: "DevOps test infrastructure - configured automatically via JCasC. Login: Build / buildpass"
+  numExecutors: 2
+  mode: NORMAL
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "${JENKINS_ADMIN_ID:-Build}"
+          password: "${JENKINS_ADMIN_PASSWORD:-buildpass}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+unclassified:
+  location:
+    url: "http://localhost:8080/"
+    adminAddress: "devops@localhost"
+  prometheusConfiguration:
+    path: "prometheus"
+    useAuthenticatedEndpoint: false
+    defaultNamespace: "jenkins"
+    collectingMetricsPeriodInSeconds: 30
+
+jobs:
+  - script: |
+      pipelineJob('infrastructure-smoke-test') {
+        description('Verifies that every service of the DevOps stack is up and reachable (Jenkins itself runs the job, so Jenkins is implicitly tested). Scheduled every 15 minutes. Plug your own test stages into this pipeline or create new jobs next to it.')
+        properties {
+          pipelineTriggers {
+            triggers {
+              cron { spec('H/15 * * * *') }
+            }
+          }
+        }
+        definition {
+          cps {
+            sandbox(true)
+            script('''
+              pipeline {
+                agent any
+                options { timestamps() }
+                stages {
+                  stage('Wiki.js up') {
+                    steps { sh 'curl -fsS -o /dev/null http://host.docker.internal:3000/' }
+                  }
+                  stage('ReportPortal up') {
+                    steps { sh 'curl -fsS -o /dev/null http://host.docker.internal:9080/ui/' }
+                  }
+                  stage('Grafana up') {
+                    steps { sh 'curl -fsS http://host.docker.internal:3300/api/health' }
+                  }
+                  stage('Prometheus up') {
+                    steps { sh 'curl -fsS http://host.docker.internal:9090/-/healthy' }
+                  }
+                  stage('Telegraf container metrics flowing') {
+                    steps { sh 'curl -fsS -o /dev/null http://host.docker.internal:9273/metrics' }
+                  }
+                  stage('Prometheus sees all targets') {
+                    steps { sh \'\'\'
+                      count=$(curl -fsS "http://host.docker.internal:9090/api/v1/targets" | grep -o \'"health":"up"\' | wc -l)
+                      echo "Prometheus targets UP: $count"
+                      test "$count" -ge 3
+                    \'\'\' }
+                  }
+                }
+              }
+            '''.stripIndent())
+          }
+        }
+      }

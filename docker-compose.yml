@@ -1,0 +1,152 @@
+# =============================================================================
+# DevOps Stack - Jenkins + Wiki.js + Monitoring (Grafana/Prometheus/cAdvisor)
+# ReportPortal runs as a separate compose project (see .\reportportal\)
+# because it ships its own official compose file.
+#
+# Start:  docker compose -p devops-stack up -d
+# Stop :  docker compose -p devops-stack down
+# =============================================================================
+name: devops-stack
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # Jenkins - CI server on port 8080
+  # Custom image (see .\jenkins\Dockerfile) with plugins pre-installed and
+  # Configuration-as-Code: creates user Build/buildpass and the
+  # "infrastructure-smoke-test" pipeline automatically. No setup wizard.
+  # ---------------------------------------------------------------------------
+  jenkins:
+    build: ./jenkins
+    image: devops-jenkins:lts-casc          # explicit tag so we can docker save/load it offline
+    container_name: jenkins
+    ports:
+      - "8080:8080"                          # Web UI  -> http://localhost:8080
+      - "50000:50000"                        # Inbound agent port
+    environment:
+      JENKINS_ADMIN_ID: Build
+      JENKINS_ADMIN_PASSWORD: buildpass
+      JAVA_OPTS: "-Djenkins.install.runSetupWizard=false -Xmx1g"
+      CASC_JENKINS_CONFIG: /var/jenkins_home/casc_configs
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - ./jenkins/casc:/var/jenkins_home/casc_configs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/login > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+    networks: [devops-net]
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Wiki.js - documentation wiki on port 3000 (backed by its own PostgreSQL)
+  # First visit http://localhost:3000 to create the admin account.
+  # ---------------------------------------------------------------------------
+  wikijs-db:
+    image: postgres:15-alpine
+    container_name: wikijs-db
+    environment:
+      POSTGRES_DB: wiki
+      POSTGRES_USER: wikijs
+      POSTGRES_PASSWORD: wikijsrocks
+    volumes:
+      - wikijs_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wikijs -d wiki"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [devops-net]
+    restart: unless-stopped
+
+  wikijs:
+    image: ghcr.io/requarks/wiki:2
+    container_name: wikijs
+    depends_on:
+      wikijs-db:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgres
+      DB_HOST: wikijs-db
+      DB_PORT: 5432
+      DB_USER: wikijs
+      DB_PASS: wikijsrocks
+      DB_NAME: wiki
+    ports:
+      - "3000:3000"                          # Web UI -> http://localhost:3000
+    networks: [devops-net]
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Monitoring stack
+  # Telegraf  : reads the Docker API and exports CPU/RAM/network/disk metrics
+  #             of EVERY container on this host (including the ReportPortal
+  #             containers). cAdvisor is NOT used: it cannot read Docker
+  #             Desktop's containerd image store (no classic layerdb).
+  # Prometheus: scrapes Telegraf, node-exporter and Jenkins (/prometheus).
+  # Grafana   : pre-provisioned datasource + container dashboard.
+  # ---------------------------------------------------------------------------
+  telegraf:
+    image: telegraf:1.31
+    container_name: telegraf
+    # run the binary directly as root: the image's entrypoint drops to the
+    # unprivileged 'telegraf' user, which cannot read /var/run/docker.sock
+    user: root
+    entrypoint: ["telegraf"]
+    ports:
+      - "9273:9273"                          # metrics -> http://localhost:9273/metrics
+    volumes:
+      - ./monitoring/telegraf.conf:/etc/telegraf/telegraf.conf:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [devops-net]
+    restart: unless-stopped
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.1
+    container_name: node-exporter
+    ports:
+      - "9100:9100"                          # metrics -> http://localhost:9100/metrics
+    networks: [devops-net]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"                          # UI -> http://localhost:9090
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    networks: [devops-net]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.6.0
+    container_name: grafana
+    depends_on: [prometheus]
+    ports:
+      - "3300:3000"                          # UI -> http://localhost:3300 (3000 is taken by Wiki.js)
+    environment:
+      GF_SECURITY_ADMIN_USER: Build
+      GF_SECURITY_ADMIN_PASSWORD: buildpass
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/provisioning:/etc/grafana/provisioning:ro
+    networks: [devops-net]
+    restart: unless-stopped
+
+volumes:
+  jenkins_home:
+  wikijs_db:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  devops-net:
+    name: devops-net

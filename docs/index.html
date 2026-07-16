@@ -1,0 +1,345 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DevOps Test Infrastructure - Setup Guide</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --accent:#38bdf8; --ok:#4ade80; --warn:#facc15; --err:#f87171; --text:#e2e8f0; --muted:#94a3b8; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; line-height: 1.6; }
+  header { background: linear-gradient(135deg,#0ea5e9 0%,#6366f1 100%); padding: 40px 8%; }
+  header h1 { margin: 0; font-size: 2rem; color: #fff; }
+  header p { color: #e0f2fe; max-width: 900px; }
+  nav { position: sticky; top:0; background: var(--card); padding: 10px 8%; z-index: 5; border-bottom: 1px solid #334155; }
+  nav a { color: var(--accent); text-decoration: none; margin-right: 18px; font-size: .92rem; }
+  nav a:hover { text-decoration: underline; }
+  main { padding: 30px 8% 80px; max-width: 1200px; }
+  h2 { color: var(--accent); border-bottom: 2px solid #334155; padding-bottom: 6px; margin-top: 50px; }
+  h3 { color: #7dd3fc; margin-top: 30px; }
+  code { background:#0b1220; color:#7dd3fc; padding: 2px 6px; border-radius: 4px; font-size: .9em; }
+  pre { background:#0b1220; border:1px solid #334155; border-radius:8px; padding:16px; overflow-x:auto; color:#a5f3fc; }
+  pre code { background:none; padding:0; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size:.93rem; }
+  th, td { border: 1px solid #334155; padding: 9px 12px; text-align: left; vertical-align: top; }
+  th { background: var(--card); color: var(--accent); }
+  tr:nth-child(even) { background:#16233c; }
+  .card { background: var(--card); border:1px solid #334155; border-radius:10px; padding:18px 22px; margin:18px 0; }
+  .ok    { color: var(--ok);   font-weight:600; }
+  .warn  { color: var(--warn); font-weight:600; }
+  .badge { display:inline-block; background:#0b1220; border:1px solid #334155; color:var(--muted); border-radius:20px; padding:1px 12px; font-size:.8rem; margin-right:6px; }
+  .diagram { font-family: Consolas, monospace; white-space: pre; font-size:.82rem; line-height:1.35; color:#a5f3fc; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>DevOps Test Infrastructure &mdash; Windows / Docker Desktop</h1>
+  <p>Jenkins (CI) &bull; Wiki.js (docs) &bull; ReportPortal (test reporting) &bull; Grafana + Prometheus + Telegraf (per-container monitoring)
+  &mdash; fully scripted, works <strong>offline</strong> once the images are archived.</p>
+</header>
+
+<nav>
+  <a href="#overview">Overview</a>
+  <a href="#urls">URLs &amp; credentials</a>
+  <a href="#prereq">Prerequisites</a>
+  <a href="#quickstart">Quick start</a>
+  <a href="#steps">Step-by-step</a>
+  <a href="#offline">Offline usage</a>
+  <a href="#monitoring">Monitoring</a>
+  <a href="#tests">Plugging your tests</a>
+  <a href="#troubleshooting">Troubleshooting</a>
+  <a href="#layout">File layout</a>
+</nav>
+
+<main>
+
+<h2 id="overview">1. Overview &amp; architecture</h2>
+<div class="card diagram">
+                        Windows 11 host  (Docker Desktop / WSL2)
+ ┌────────────────────────────────────────────────────────────────────────────┐
+ │  compose project: devops-stack          compose project: reportportal     │
+ │  ┌──────────────┐  ┌──────────────┐     ┌──────────────────────────────┐  │
+ │  │ Jenkins:8080 │  │ Wiki.js:3000 │     │ traefik gateway :9080/:9081  │  │
+ │  │ Build/       │  │  └ postgres  │     │  ├ ui       ├ api   ├ uat    │  │
+ │  │  buildpass   │  └──────────────┘     │  ├ index    ├ jobs           │  │
+ │  │  └ smoke-test│                       │  ├ postgres ├ rabbitmq       │  │
+ │  │    pipeline  │  MONITORING           │  ├ opensearch ├ analyzer     │  │
+ │  └──────┬───────┘  ┌──────────────┐     │  └ migrations                │  │
+ │         │ metrics  │Grafana :3300 │     └───────────────▲──────────────┘  │
+ │         │/promethe.│Prometh.:9090 │◄────────────────────┘                 │
+ │         └─────────►│Telegraf:9273 │   Telegraf reads the Docker engine    │
+ │                    │node-exp:9100 │   and reports CPU/RAM/net/disk of     │
+ │                    └──────────────┘   EVERY container (incl. ReportPortal)│
+ └────────────────────────────────────────────────────────────────────────────┘
+</div>
+<p>Two Docker Compose projects run side by side. The Jenkins pipeline <code>infrastructure-smoke-test</code>
+runs every 15 minutes and fails if any service stops answering, so the connection between all
+components is continuously verified &mdash; ready for the test suites you will plug in.</p>
+
+<h2 id="urls">2. URLs &amp; credentials</h2>
+<table>
+  <tr><th>Service</th><th>URL</th><th>Login</th><th>Notes</th></tr>
+  <tr><td>Jenkins</td><td><a href="http://localhost:8080">http://localhost:8080</a></td><td><code>Build</code> / <code>buildpass</code></td><td>User created automatically via Configuration-as-Code. No setup wizard.</td></tr>
+  <tr><td>Wiki.js</td><td><a href="http://localhost:3000">http://localhost:3000</a></td><td class="muted">created on first visit</td><td>A short setup wizard asks you to create the admin account once.</td></tr>
+  <tr><td>ReportPortal</td><td><a href="http://localhost:9080">http://localhost:9080</a></td><td><code>superadmin</code> / <code>erebus</code></td><td>Default RP credentials &mdash; <span class="warn">change on first login</span>. Second built-in user: <code>default</code> / <code>1q2w3e</code>.</td></tr>
+  <tr><td>Grafana</td><td><a href="http://localhost:3300">http://localhost:3300</a></td><td><code>Build</code> / <code>buildpass</code></td><td>Dashboard "DevOps Stack - Container Monitoring" is pre-provisioned.</td></tr>
+  <tr><td>Prometheus</td><td><a href="http://localhost:9090">http://localhost:9090</a></td><td class="muted">none</td><td>Status &rarr; Targets shows jenkins / docker-containers (Telegraf) / node-exporter.</td></tr>
+  <tr><td>Telegraf</td><td><a href="http://localhost:9273/metrics">http://localhost:9273/metrics</a></td><td class="muted">none</td><td>Raw per-container metrics (all containers on the host).</td></tr>
+  <tr><td>Traefik dashboard (RP)</td><td><a href="http://localhost:9081">http://localhost:9081</a></td><td class="muted">none</td><td>Routing of the ReportPortal services.</td></tr>
+</table>
+<p class="warn">All passwords here are for a local lab. Change them before exposing anything beyond this machine.</p>
+
+<h2 id="prereq">3. Prerequisites</h2>
+<ul>
+  <li>Windows 10/11 with virtualization enabled in BIOS (WSL2).</li>
+  <li><strong>Chocolatey</strong> installed (assumed; used only to install Docker Desktop).</li>
+  <li>Admin PowerShell for the first Docker Desktop install (a reboot may be required once).</li>
+  <li>~25 GB free disk: Docker images plus the offline <code>images\*.tar</code> archive.</li>
+  <li>&ge; 8 GB RAM allocated to Docker/WSL2 (ReportPortal alone needs ~4 GB). See <a href="#ts-wsl">.wslconfig</a>.</li>
+  <li>Internet is needed <em>once</em> (step 01). Afterwards everything runs offline.</li>
+</ul>
+
+<h2 id="quickstart">4. Quick start</h2>
+<pre><code># From an (elevated, first time only) PowerShell:
+cd C:\tmp\tutorials\devops-stack\scripts
+powershell -ExecutionPolicy Bypass -File .\setup-all.ps1
+
+# On an air-gapped machine (after copying the whole devops-stack folder):
+powershell -ExecutionPolicy Bypass -File .\setup-all.ps1 -Offline</code></pre>
+<p><code>setup-all.ps1</code> chains scripts 00 &rarr; 01 (or 02) &rarr; 03 &rarr; 04 described below. Every script
+writes a full transcript to <code>..\logs\</code>.</p>
+
+<h2 id="steps">5. Step-by-step (what each script does)</h2>
+
+<h3>Step 0 &mdash; <code>00-install-docker-desktop.ps1</code></h3>
+<div class="card">
+<span class="badge">online</span><span class="badge">admin (first time)</span><span class="badge">idempotent</span>
+<ul>
+  <li>Verifies Chocolatey, then <code>choco install docker-desktop -y</code> if Docker is missing.</li>
+  <li>Enables the WSL2 features (<code>Microsoft-Windows-Subsystem-Linux</code>, <code>VirtualMachinePlatform</code>) and sets WSL default version 2.</li>
+  <li>Starts Docker Desktop and waits up to 5 minutes for the engine to answer <code>docker info</code>.</li>
+  <li class="warn">After the very first install a reboot/sign-out is usually needed (docker-users group membership) &mdash; reboot, then re-run the script.</li>
+</ul>
+</div>
+
+<h3>Step 1 &mdash; <code>01-download-and-save-images.ps1</code></h3>
+<div class="card">
+<span class="badge">online</span><span class="badge">long: 10-30 min</span><span class="badge">idempotent</span>
+<ul>
+  <li>Builds the custom Jenkins image from <code>jenkins\Dockerfile</code> &mdash; plugins (Configuration-as-Code, Git, Pipeline, Job DSL, Prometheus metrics) are baked in so Jenkins never needs internet at runtime.</li>
+  <li><code>docker compose pull</code> for both projects (&asymp;18 images, several GB &mdash; ReportPortal is the big one).</li>
+  <li><code>docker save</code> exports every image to <code>images\&lt;name&gt;.tar</code> &mdash; this is your offline cache. Re-runs skip images already archived; use <code>-Force</code> to re-export.</li>
+</ul>
+</div>
+
+<h3>Step 2 &mdash; <code>02-load-images-offline.ps1</code> <span class="muted">(only for offline machines)</span></h3>
+<div class="card">
+<span class="badge">offline</span>
+<ul>
+  <li><code>docker load</code>s every <code>images\*.tar</code> back into the engine. Use it on an air-gapped machine, or to restore after a <code>docker system prune</code>.</li>
+</ul>
+</div>
+
+<h3>Step 3 &mdash; <code>03-start-stack.ps1</code></h3>
+<div class="card">
+<span class="badge">offline-capable</span>
+<ul>
+  <li>Starts Docker Desktop if needed, then <code>docker compose up -d</code> for both projects.</li>
+  <li>ReportPortal uses the <strong>official</strong> compose file (stored locally in <code>reportportal\docker-compose.yml</code>) plus a small override that moves its gateway from 8080 to <strong>9080</strong> (8080 belongs to Jenkins) and enables all services without profile flags.</li>
+  <li>First boot timing: Jenkins ~1-2 min, ReportPortal ~3-5 min (DB migrations + OpenSearch).</li>
+</ul>
+</div>
+
+<h3>Step 4 &mdash; <code>04-health-check.ps1</code></h3>
+<div class="card">
+<span class="badge">offline-capable</span><span class="badge">exit 0 = all green</span>
+<ul>
+  <li>Probes every endpoint (with retries while services boot).</li>
+  <li>Verifies Jenkins authenticates <code>Build/buildpass</code> and that the <code>infrastructure-smoke-test</code> job exists.</li>
+  <li>Queries the Prometheus API to confirm targets are being scraped and that Telegraf reports per-container metrics for 10+ containers (i.e. ReportPortal is being monitored too).</li>
+  <li>Confirms Grafana's Prometheus datasource, then <strong>triggers a first run of the smoke-test pipeline</strong>.</li>
+</ul>
+</div>
+
+<h3>Stopping &mdash; <code>05-stop-stack.ps1</code></h3>
+<div class="card">
+<ul>
+  <li>Stops both projects; all data (Jenkins jobs, wiki pages, test results, dashboards) is kept in named volumes.</li>
+  <li><code>-RemoveData</code> also deletes the volumes for a factory reset.</li>
+</ul>
+</div>
+
+<h2 id="offline">6. Offline / air-gapped usage</h2>
+<ol>
+  <li>Run steps 0-1 once on a machine with internet.</li>
+  <li>Copy the entire <code>devops-stack</code> folder (it contains the compose files, configs <em>and</em> <code>images\*.tar</code>) to the target machine.</li>
+  <li>There: <code>setup-all.ps1 -Offline</code> (or scripts 00 &rarr; 02 &rarr; 03 &rarr; 04).</li>
+</ol>
+<p>Nothing else touches the internet: Jenkins plugins are baked into the image, the ReportPortal
+compose file is stored locally, and Grafana dashboards/datasources are provisioned from local files.</p>
+
+<h2 id="monitoring">7. Monitoring &mdash; how "Grafana in each container" works</h2>
+<p>Instead of installing an agent inside every container (which would mean modifying third-party
+images), the standard pattern is used: <strong>Telegraf</strong> reads the Docker engine API and exports
+CPU, memory, network and disk metrics <em>for every container on the host</em> &mdash; Jenkins, Wiki.js and
+all eleven ReportPortal containers included. Prometheus scrapes:</p>
+<table>
+  <tr><th>Target</th><th>What it provides</th></tr>
+  <tr><td><code>telegraf:9273</code></td><td>Per-container CPU / RAM / network / disk I/O (all containers, both projects)</td></tr>
+  <tr><td><code>node-exporter:9100</code></td><td>Docker host (WSL2 VM) level metrics</td></tr>
+  <tr><td><code>jenkins:8080/prometheus</code></td><td>Jenkins internals: queue, executors, job durations/results (Prometheus plugin)</td></tr>
+</table>
+<p>Grafana (<a href="http://localhost:3300">localhost:3300</a>) is pre-provisioned with the datasource and the
+<em>DevOps Stack - Container Monitoring</em> dashboard: per-container CPU/memory/network/disk graphs, target
+health and Jenkins queue panels. Add more dashboards freely &mdash; e.g. import IDs <code>193</code> (Docker) or
+<code>1860</code> (Node Exporter Full) from grafana.com when online.</p>
+
+<h2 id="tests">8. Plugging in your tests</h2>
+<ul>
+  <li><strong>Jenkins</strong>: the <code>infrastructure-smoke-test</code> pipeline (runs every 15 min) is your template &mdash; clone it or add stages. Its definition lives in <code>jenkins\casc\jenkins.yaml</code>; edits are applied on container restart (or Manage Jenkins &rarr; Configuration as Code &rarr; Reload).</li>
+  <li><strong>ReportPortal</strong>: create a project at <a href="http://localhost:9080">localhost:9080</a>, copy your API token from the profile page, and point your test framework's ReportPortal agent (pytest, JUnit, TestNG, Playwright...) to <code>http://localhost:9080</code>. From inside a Jenkins build container use <code>http://host.docker.internal:9080</code>.</li>
+  <li><strong>Wiki.js</strong>: document your test plans/runbooks at <a href="http://localhost:3000">localhost:3000</a>.</li>
+  <li><strong>Grafana</strong>: your test containers automatically appear in the container dashboard the moment they start (Telegraf sees everything).</li>
+</ul>
+<pre><code># Example: reportportal.properties for a Java/TestNG agent
+rp.endpoint = http://localhost:9080
+rp.api.key  = &lt;token from your RP profile&gt;
+rp.project  = my_project
+rp.launch   = nightly-regression</code></pre>
+
+<h2 id="troubleshooting">9. Troubleshooting</h2>
+<table>
+  <tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
+  <tr>
+    <td><code>docker: error during connect ... dockerDesktopLinuxEngine ... cannot find the file</code></td>
+    <td>Docker Desktop app is not running (installed &ne; running).</td>
+    <td>Start Docker Desktop and wait for the whale icon to settle, or just run <code>03-start-stack.ps1</code> &mdash; it starts and waits for the engine.</td>
+  </tr>
+  <tr>
+    <td>After installing Docker Desktop: <code>access denied</code> / docker commands fail for your user</td>
+    <td>User not yet in the <code>docker-users</code> group.</td>
+    <td>Reboot (or sign out/in), then re-run <code>00-install-docker-desktop.ps1</code>.</td>
+  </tr>
+  <tr>
+    <td><code>Bind for 0.0.0.0:8080 failed: port is already allocated</code></td>
+    <td>Another process owns the port.</td>
+    <td><code>netstat -ano | findstr :8080</code> then <code>tasklist /fi "PID eq &lt;pid&gt;"</code>. Stop it, or change the left-hand port in <code>docker-compose.yml</code> / <code>reportportal\docker-compose.override.yml</code>.</td>
+  </tr>
+  <tr id="ts-wsl">
+    <td>Everything is very slow, containers restart, OpenSearch OOM-killed</td>
+    <td>WSL2 VM has too little RAM.</td>
+    <td>Create <code>%UserProfile%\.wslconfig</code> with:<br><code>[wsl2]</code><br><code>memory=10GB</code><br><code>processors=4</code><br>then <code>wsl --shutdown</code> and restart Docker Desktop.</td>
+  </tr>
+  <tr>
+    <td>ReportPortal shows 502/504 or a blank page right after start</td>
+    <td>Normal: migrations + OpenSearch take 3-5 min on first boot.</td>
+    <td>Wait, then re-run <code>04-health-check.ps1</code>. Watch progress: <code>docker compose -p reportportal logs -f api migrations</code>.</td>
+  </tr>
+  <tr>
+    <td>ReportPortal <code>api</code> container restarts repeatedly, logs mention DB connection</td>
+    <td>Postgres not healthy yet, or volume corrupted by a previous failed run.</td>
+    <td><code>docker logs postgres</code>. Last resort factory reset: <code>05-stop-stack.ps1 -RemoveData</code> then <code>03-start-stack.ps1</code>.</td>
+  </tr>
+  <tr>
+    <td>OpenSearch exits with <code>max virtual memory areas vm.max_map_count [65530] is too low</code></td>
+    <td>WSL2 kernel setting too low (rare on Docker Desktop).</td>
+    <td><code>wsl -d docker-desktop sysctl -w vm.max_map_count=262144</code>. Persist it via <code>[wsl2] kernelCommandLine = sysctl.vm.max_map_count=262144</code> in <code>.wslconfig</code>.</td>
+  </tr>
+  <tr>
+    <td>Jenkins asks for an "unlock password" / setup wizard appears</td>
+    <td>The custom image or CasC config was not used (plain <code>jenkins/jenkins</code> started).</td>
+    <td>Make sure you started via the compose file (it builds <code>devops-jenkins:lts-casc</code>): <code>docker compose -p devops-stack up -d --build jenkins</code>.</td>
+  </tr>
+  <tr>
+    <td>Login <code>Build/buildpass</code> rejected</td>
+    <td>CasC file not mounted or changed after first boot.</td>
+    <td><code>docker exec jenkins ls /var/jenkins_home/casc_configs</code> must show <code>jenkins.yaml</code>. Check logs: <code>docker logs jenkins | findstr -i casc</code>. Note: CasC re-applies on every restart, so a password changed in the UI reverts &mdash; change it in <code>jenkins\casc\jenkins.yaml</code> instead.</td>
+  </tr>
+  <tr>
+    <td>Smoke-test pipeline fails on <code>host.docker.internal</code></td>
+    <td>Host-gateway name unavailable (rare; VPN/DNS interference).</td>
+    <td>Verify from inside: <code>docker exec jenkins curl -s http://host.docker.internal:3000</code>. If broken, replace with the host's LAN IP in the pipeline, or attach the target containers to <code>devops-net</code> and use container names.</td>
+  </tr>
+  <tr>
+    <td>Grafana dashboard empty / "No data"</td>
+    <td>Prometheus targets down or Telegraf still warming up (first 1-2 min).</td>
+    <td>Check <a href="http://localhost:9090/targets">Prometheus &rarr; Status &rarr; Targets</a>. All three jobs must be UP. Restart the culprit: <code>docker compose -p devops-stack restart telegraf prometheus</code>.</td>
+  </tr>
+  <tr>
+    <td><code>docker save/load</code> archives are huge</td>
+    <td>Expected: full images, ~15-20 GB total.</td>
+    <td>Keep <code>images\</code> on a big drive; you can compress the folder for transport (tar files zip well).</td>
+  </tr>
+  <tr>
+    <td><code>choco install docker-desktop</code> fails with checksum/download error</td>
+    <td>Stale Chocolatey package or proxy interference.</td>
+    <td><code>choco upgrade chocolatey -y</code> then retry; or install Docker Desktop from docker.com manually &mdash; the rest of the scripts don't care how it was installed.</td>
+  </tr>
+  <tr>
+    <td>Compose error: <code>!override/!reset ... unknown tag</code></td>
+    <td>Old Docker Compose version (&lt; 2.24).</td>
+    <td><code>choco upgrade docker-desktop -y</code> (this machine runs Compose v5.x &mdash; fine).</td>
+  </tr>
+  <tr>
+    <td>Windows reboot: does everything come back?</td>
+    <td>&mdash;</td>
+    <td>If Docker Desktop autostarts, yes: all services use <code>restart</code> policies. Otherwise run <code>03-start-stack.ps1</code>; data survives in volumes either way.</td>
+  </tr>
+  <tr>
+    <td>Per-container metrics empty; cAdvisor logs <code>failed to identify the read-write layer ID</code></td>
+    <td>cAdvisor (any version up to v0.52) cannot read Docker Desktop&#39;s <em>containerd image store</em> - it looks for the classic layerdb that no longer exists.</td>
+    <td>This stack therefore uses <strong>Telegraf</strong> (reads the Docker API instead of the filesystem). If you swap collectors, keep that constraint in mind.</td>
+  </tr>
+  <tr>
+    <td>Telegraf logs <code>permission denied ... /var/run/docker.sock</code></td>
+    <td>The official telegraf image&#39;s entrypoint drops root to the unprivileged <code>telegraf</code> user, which cannot read the socket.</td>
+    <td>Already handled in <code>docker-compose.yml</code>: <code>user: root</code> + <code>entrypoint: ["telegraf"]</code> bypass the entrypoint. Keep both lines if you upgrade the image.</td>
+  </tr>
+  <tr>
+    <td>Container runs but its published port answers nothing (<code>docker port &lt;name&gt;</code> prints no mappings)</td>
+    <td>The container was created while the port was still occupied; the failed network setup sticks to the created container.</td>
+    <td><code>docker compose -p devops-stack up -d --force-recreate &lt;service&gt;</code> after freeing the port.</td>
+  </tr>
+</table>
+
+<h3>Useful commands</h3>
+<pre><code>docker ps                                                  # what is running
+docker compose -p reportportal ps                          # ReportPortal services + health
+docker compose -p reportportal logs -f api                 # follow one service's logs
+docker compose -p devops-stack logs -f jenkins             # Jenkins boot / CasC logs
+docker stats                                               # live per-container CPU/RAM (CLI version of Telegraf's data)
+docker system df                                           # disk used by images/volumes</code></pre>
+
+<h2 id="layout">10. File layout</h2>
+<pre><code>devops-stack\
+├── docker-compose.yml                  # Jenkins + Wiki.js + monitoring stack
+├── jenkins\
+│   ├── Dockerfile                      # LTS + plugins baked in (offline-ready)
+│   ├── plugins.txt
+│   └── casc\jenkins.yaml               # user Build/buildpass + smoke-test pipeline
+├── reportportal\
+│   ├── docker-compose.yml              # OFFICIAL ReportPortal file (stored locally)
+│   └── docker-compose.override.yml     # port 8080 -> 9080 remap + profile reset
+├── monitoring\
+│   ├── prometheus.yml                  # scrape config (telegraf, node-exp, jenkins)
+│   ├── telegraf.conf                   # per-container metrics collector config
+│   └── provisioning\                   # Grafana datasource + container dashboard
+├── scripts\
+│   ├── setup-all.ps1                   # one-shot: 00 -> 01/02 -> 03 -> 04
+│   ├── 00-install-docker-desktop.ps1
+│   ├── 01-download-and-save-images.ps1 # online: pull + docker save to images\
+│   ├── 02-load-images-offline.ps1      # offline: docker load from images\
+│   ├── 03-start-stack.ps1
+│   ├── 04-health-check.ps1             # verifies everything is connected
+│   └── 05-stop-stack.ps1               # [-RemoveData]
+├── images\                             # *.tar offline image archive (git-ignore this)
+├── logs\                               # transcript of every script run
+└── docs\index.html                     # this document
+</code></pre>
+
+<p class="muted" style="margin-top:50px">Generated 2026-07-16 &mdash; local lab setup; harden all credentials before any shared use.</p>
+</main>
+</body>
+</html>
